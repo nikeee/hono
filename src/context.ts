@@ -166,6 +166,54 @@ interface TextRespond {
 }
 
 /**
+ * Extracts the response-validator `in` type from an Input for a given status,
+ * or `never` if no validator registered for that status.
+ */
+type ResponseIn<I extends Input, Status> = I extends { response: infer R }
+  ? Status extends keyof R
+    ? R[Status] extends { in: infer In }
+      ? In
+      : never
+    : never
+  : never
+
+/**
+ * Extracts the response-validator `out` type from an Input for a given status,
+ * or `never` if no validator registered for that status.
+ */
+type ResponseOut<I extends Input, Status> = I extends { response: infer R }
+  ? Status extends keyof R
+    ? R[Status] extends { out: infer Out }
+      ? Out
+      : never
+    : never
+  : never
+
+type JSONValidRespondReturn<T, U extends ContentfulStatusCode> =
+  | (Response & TypedResponse<JSONParsed<T>, U, 'json'>)
+  | Promise<Response & TypedResponse<JSONParsed<T>, U, 'json'>>
+
+/**
+ * Interface for responding with a validated JSON body.
+ *
+ * Type-safe counterpart to {@link JSONRespond}. The accepted data is narrowed
+ * to the `in` type registered via `responseValidator(status, fn)` for the
+ * selected status code. The body is passed through the registered validation
+ * function before serialization.
+ */
+interface JSONValidRespond<I extends Input> {
+  <Status extends ContentfulStatusCode = 200>(
+    data: ResponseIn<I, Status>,
+    status?: Status,
+    headers?: HeaderRecord
+  ): JSONValidRespondReturn<ResponseOut<I, Status>, Status>
+  <Status extends ContentfulStatusCode = 200>(
+    data: ResponseIn<I, Status>,
+    init?: ResponseOrInit<Status>
+  ): JSONValidRespondReturn<ResponseOut<I, Status>, Status>
+}
+
+/**
  * Interface for responding with JSON.
  *
  * @interface JSONRespond
@@ -339,6 +387,9 @@ export class Context<
   #renderer: Renderer | undefined
   #notFoundHandler: NotFoundHandler<E> | undefined
   #preparedHeaders: Headers | undefined
+  #responseValidators:
+    | Map<ContentfulStatusCode, (value: unknown, c: Context) => unknown | Promise<unknown>>
+    | undefined
 
   #matchResult: Result<[H, RouterRoute]> | undefined
   #path: string | undefined
@@ -719,6 +770,61 @@ export class Context<
       setDefaultContentType('application/json', headers)
     ) /* eslint-disable @typescript-eslint/no-explicit-any */ as any
   }
+
+  /**
+   * Registers a response validator for the given status code.
+   * Called by the `responseValidator` middleware; not intended for direct use.
+   */
+  setResponseValidator = (
+    status: ContentfulStatusCode,
+    fn: (value: unknown, c: Context) => unknown | Promise<unknown>
+  ): void => {
+    this.#responseValidators ??= new Map()
+    this.#responseValidators.set(status, fn)
+  }
+
+  /**
+   * `.jsonValid()` renders JSON after running the response validator registered
+   * for the given status code via `responseValidator(status, fn)`. The accepted
+   * data type is narrowed to the validator's input type, giving the same API
+   * surface as `.json()` with additional compile-time and runtime guarantees.
+   *
+   * @example
+   * ```ts
+   * app.post(
+   *   '/author',
+   *   responseValidator(200, (v: { name: string; age: number }, c) => v),
+   *   (c) => c.jsonValid({ name: 'Hono', age: 4 })
+   * )
+   * ```
+   */
+  jsonValid: JSONValidRespond<I> = ((
+    object: unknown,
+    arg?: ContentfulStatusCode | ResponseOrInit<ContentfulStatusCode>,
+    headers?: HeaderRecord
+  ) => {
+    const status = (
+      typeof arg === 'number'
+        ? arg
+        : (arg && 'status' in arg && arg.status) || this.#status || 200
+    ) as ContentfulStatusCode
+
+    const fn = this.#responseValidators?.get(status)
+    if (!fn) {
+      throw new Error(`No response validator registered for status ${status}`)
+    }
+
+    const serialize = (value: unknown): Response =>
+      this.#newResponse(
+        JSON.stringify(value),
+        arg,
+        setDefaultContentType('application/json', headers)
+      )
+
+    const result = fn(object, this as unknown as Context)
+    return result instanceof Promise ? result.then(serialize) : serialize(result)
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  }) as any
 
   html: HTMLRespond = (
     html: string | Promise<string>,

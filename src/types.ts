@@ -43,6 +43,7 @@ export type Input = {
   in?: {}
   out?: {}
   outputFormat?: ResponseFormat
+  response?: {}
 }
 
 export type BlankSchema = {}
